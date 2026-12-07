@@ -1,110 +1,221 @@
 # Pendek
 
-URL shortener untuk belajar full-stack dengan Next.js App Router, TypeScript, Tailwind CSS, Supabase Postgres, dan Supabase Auth.
+**A bilingual URL shortener with public redirects and a private link dashboard.**
 
-Fitur: pemendekan link anonim, kode otomatis atau alias custom, akun email/password dengan konfirmasi email, login/logout, dashboard pribadi, pembuatan dan penghapusan link milik pengguna, pagination, salin link, redirect publik, serta jumlah kunjungan per link dan total akun. Pemulihan password dan analitik pengunjung terperinci belum termasuk.
+Create short links without an account, or sign in to save, manage, and count visits to your own links. The same short URL opens from either the English or Indonesian interface.
 
-Antarmuka tersedia dalam bahasa Indonesia (`/id`) dan Inggris (`/en`); `/` menuju `/id`. Gunakan pilihan ID/EN di header untuk berpindah bahasa. Terjemahan mencakup metadata, label aksesibilitas, form, clipboard, validasi, dan pesan API. Link pendek tetap memakai `/s/KODE` untuk kedua bahasa.
+[Product](#product-overview) · [Demo](#product-demo) · [Architecture](#system-architecture) · [Evaluation](#performance--evaluation) · [Setup](#getting-started)
 
-Font: Manrope untuk UI, Lora untuk judul utama, dan monospace sistem untuk URL. File font dan lisensi OFL disimpan lokal sehingga build dan pengunjung tidak perlu meminta font ke layanan eksternal.
+![English public shortener with an optional alias and recently created session links](docs/images/shortener-public.png)
 
-## Menjalankan proyek
+## Product Overview
 
-Gunakan Node.js 22 LTS atau lebih baru dan npm. Di PowerShell, gunakan `npm.cmd` jika eksekusi `npm.ps1` diblokir.
+### Problem and product hypothesis
+
+Long URLs are cumbersome to share, and randomly generated codes can be hard to recognize later. Occasional users need quick sharing. Returning users need a reliable place to find, identify, and remove links they own.
+
+Pendek pairs anonymous creation with a private dashboard and optional readable aliases. The project tests that product shape as a full-stack learning exercise.
+
+## Product Experience
+
+### 1. Create and copy a short link
+
+Enter a destination URL and leave the alias blank for an eight-character code. Provide an alias if the link benefits from a memorable name. Links created on the public form appear in the current page session.
+
+### 2. Manage saved links
+
+Confirm an email address, sign in, and create a link from the dashboard to attach it to your account. The dashboard lists saved links, their visit counts, and copy and delete actions. Its total includes links across all pages.
+
+![English dashboard showing a saved link, visit totals, and copy and delete actions](docs/images/shortener-dashboard.png)
+
+### 3. Switch languages
+
+The dashboard and forms are available in English and Indonesian. A generated link keeps the same `/s/<code>` path in either locale.
+
+<img src="docs/images/shortener-mobile.png" width="305" alt="Indonesian mobile dashboard showing the short-link form and saved link visit count">
+
+*The screenshots use local example data.*
+
+## Product Decisions & Success Criteria
+
+| Decision | Product rationale | Engineering implication |
+| --- | --- | --- |
+| Allow anonymous creation | Make a one-off share possible without account setup | Public create has its own server boundary |
+| Require sign-in for saved link management | Give returning users control over their link list | Verified sessions and owner-scoped database policies |
+| Offer optional readable aliases | Let users choose a recognizable link when it matters | Globally unique, case-sensitive codes and explicit conflict feedback |
+| Count redirect requests in aggregate | Offer lightweight feedback about link activity | Atomic counters without individual visitor logs |
+| Keep shared paths language-neutral | Let anyone follow a link from either locale | Public redirects sit outside the language route segments |
+
+Proposed measures include time to create and copy a link, completion after an alias conflict, redirect success rate, and the ability to find and delete a saved link. The repository records behavioral tests, rather than measured user outcomes.
+
+## Product Demo
+
+1. Open `/en`, enter `https://example.com/learning`, and choose an alias such as `learn-next`. Leave the alias empty for an automatic code.
+2. Copy the short URL and open it to follow the redirect.
+3. For ownership and visit counts, register at `/en/register`, confirm your email, and create a link from `/en/dashboard`.
+4. Visit the saved link and reload the dashboard to see its updated count. Delete a link from the dashboard to remove it and its visits from your totals.
+
+You can also create an anonymous link from a terminal. Use an unused alias.
+
+```sh
+curl -i http://localhost:3007/api/links \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/learning","alias":"learn-next"}'
+```
+
+The route returns HTTP 201 and the code on success. Opening `/s/learn-next` issues an uncached HTTP 302. Invalid aliases return HTTP 400, and a taken alias returns HTTP 409.
+
+## Key Engineering Highlights
+
+- **Database-backed uniqueness.** One primary key covers generated codes, aliases, anonymous links, and saved links.
+- **Separate database access paths.** Dashboard requests use a verified user's JWT and RLS. Public operations use a server-side credential.
+- **Explicit HTTP behavior.** Alias conflicts resolve to 409. Valid GET requests count visits and redirect with 302, while HEAD leaves totals unchanged.
+- **Localized server and client behavior.** The interface, metadata, validation feedback, and API messages support English and Indonesian.
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    Visitor --> Public[Public shortener]
+    Member --> Dashboard[Private dashboard]
+    Dashboard --> Auth[Supabase Auth and PKCE]
+    Public --> Anonymous[Anonymous create route]
+    Dashboard --> Owner[Owner-scoped routes]
+    Anonymous -->|Server credential| Links[(Supabase links table)]
+    Owner -->|Verified user JWT and RLS| Links
+    Reader --> Resolve["GET /s/{code}"]
+    Resolve -->|Resolve and increment| Links
+    Resolve -->|302| Destination[Original URL]
+```
+
+The app validates the request and destination before insertion. PostgreSQL enforces code uniqueness. On an eligible GET, the route verifies the stored destination and records the visit before redirecting. See [the architecture notes](https://github.com/Maull09/url-shorten/blob/main/docs/ARCHITECTURE.md).
+
+## Link Creation & Redirect Workflow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant API as Short-link route
+    participant DB as Supabase PostgreSQL
+    User->>API: Submit URL and optional alias
+    API->>DB: Insert unique code and destination
+    DB-->>API: Stored code or uniqueness conflict
+    API-->>User: Short code or HTTP 409
+    User->>API: Open the stored short URL
+    API->>DB: Resolve and record visit
+    DB-->>API: Visit recorded
+    API-->>User: HTTP 302 to destination
+```
+
+## Engineering Decisions
+
+| Decision | Consequence |
+| --- | --- |
+| Enforce aliases with a database primary key | Concurrent requests cannot claim the same code. Generated-code collisions retry up to three times, while custom conflicts return HTTP 409. |
+| Separate public and account database access | Anonymous creation and public lookup use a server credential. Dashboard routes use a verified user JWT and owner-scoped RLS. |
+| Increment before returning the 302 | Visit counts update atomically. A database error during counting can return HTTP 503. Explicit HEAD requests leave the counter unchanged. |
+| Keep redirects independent of locale | Users can switch the UI language without changing shared links. |
+| Bundle Manrope and Lora locally | The build and the browser can load those fonts without contacting a font service. |
+
+## Performance & Evaluation
+
+The repository documents behavioral tests for collisions, redirects, authorization, and visit counts. The reviewed sources do not include measured throughput or latency benchmarks.
+
+## Technology Stack
+
+| Layer | Technology |
+| --- | --- |
+| Application | Next.js App Router, React, TypeScript |
+| Interface | Tailwind CSS, local Manrope and Lora font files |
+| Data and identity | Supabase PostgreSQL, Supabase Auth, Supabase SSR |
+| Validation | Node.js test runner with tsx, ESLint, TypeScript |
+
+## Getting Started
+
+Use Node.js 22 LTS or later, npm, and a Supabase project. The commands below use PowerShell. `npm.cmd` also works on systems where PowerShell blocks `npm.ps1`.
 
 ```powershell
+git clone https://github.com/Maull09/url-shorten.git
+cd url-shorten
 npm.cmd ci
 Copy-Item .env.example .env.local
 ```
 
-1. Buat atau buka proyek di [Supabase Dashboard](https://supabase.com/dashboard).
-2. Buka SQL Editor dan jalankan migrasi yang belum diterapkan secara berurutan: `supabase/migrations/202610130001_create_links.sql`, `supabase/migrations/202610130002_add_link_ownership.sql`, `supabase/migrations/202610130003_add_custom_aliases.sql`, lalu `supabase/migrations/202610130004_add_visit_counts.sql`. Jika tiga migrasi sebelumnya sudah dijalankan, jalankan **hanya migrasi keempat**. Migrasi kedua menambahkan kepemilikan dan policy akun, migrasi ketiga mendukung alias custom, dan migrasi keempat menambahkan counter serta fungsi kunjungan. Link lama tetap ada dan mulai dengan nol kunjungan; kunjungan sebelum migrasi tidak dapat direkonstruksi.
-3. Ambil Project URL, secret key (`sb_secret_...`), dan publishable key (`sb_publishable_...`) dari pengaturan API Keys. Panduan resmi: [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys). Jangan mengisi publishable key dengan secret key.
-4. Isi `.env.local` secara lokal:
+In Supabase SQL Editor, apply the missing migrations in order.
+
+1. [Create links](https://github.com/Maull09/url-shorten/blob/main/supabase/migrations/202610130001_create_links.sql)
+2. [Add ownership and access policies](https://github.com/Maull09/url-shorten/blob/main/supabase/migrations/202610130002_add_link_ownership.sql)
+3. [Add custom aliases](https://github.com/Maull09/url-shorten/blob/main/supabase/migrations/202610130003_add_custom_aliases.sql)
+4. [Add visit counts](https://github.com/Maull09/url-shorten/blob/main/supabase/migrations/202610130004_add_visit_counts.sql)
+
+Fill in `.env.local` with the project settings. The values below are placeholders.
 
 ```dotenv
-SUPABASE_URL=https://PROJECT_REF.supabase.co
-SUPABASE_SECRET_KEY=sb_secret_ISI_KEY_ASLI_DI_SINI
-SUPABASE_PUBLISHABLE_KEY=sb_publishable_ISI_KEY_ASLI_DI_SINI
+SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+SUPABASE_SECRET_KEY=sb_secret_REPLACE_ME
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
 APP_URL=http://localhost:3007
 ```
 
-Semua kredensial dipakai server dan tidak boleh dikirim lewat chat atau dimasukkan ke Git. Publishable key dipakai bersama JWT pengguna untuk Auth dan query dashboard dengan RLS. Secret key hanya untuk membuat link anonim dan mencari tujuan link publik. [Secret key melewati RLS](https://supabase.com/docs/guides/getting-started/api-keys), jadi dashboard tidak memakainya.
-
-5. Di Supabase Authentication, aktifkan provider Email dan **Confirm email**. Atur minimum password setidaknya 8 karakter agar selaras dengan form.
-6. Atur **Site URL** ke `http://localhost:3007`, lalu tambahkan redirect URLs `http://localhost:3007/id/auth/callback` dan `http://localhost:3007/en/auth/callback`. Gunakan template konfirmasi email bawaan Supabase agar PKCE mengembalikan `code` ke callback aplikasi. [Panduan password dan konfirmasi](https://supabase.com/docs/guides/auth/passwords).
-7. Gunakan host dan port yang sama persis dengan `APP_URL` saat membuka browser. Jangan mencampur `localhost` dan `127.0.0.1`; cookie dan pemeriksaan origin membedakan keduanya. Untuk deploy, ganti semua URL ini ke origin HTTPS dan sesuaikan allowlist Supabase. HTTP hanya diizinkan untuk loopback lokal.
+Enable the Email provider and email confirmation in Supabase Auth. Set a minimum password length of at least eight characters. Set the Site URL to `http://localhost:3007` and allow `/id/auth/callback` and `/en/auth/callback` at that origin. Use the default confirmation template and open the confirmation link in the browser that began registration so its PKCE cookie is available. Keep credentials local. See the [Supabase email authentication guide](https://supabase.com/docs/guides/auth/passwords).
 
 ```powershell
 npm.cmd run dev -- --port 3007
 ```
 
-Buka `http://localhost:3007`. Login/registrasi ada di `/id/login` dan `/id/register`, dashboard di `/id/dashboard` (atau `/en/...`). Jika mengubah `.env.local`, restart dev server. Tampilan publik dan form akun dapat dibuka sebelum konfigurasi selesai, tetapi operasinya membutuhkan Supabase yang sudah terhubung. Tidak ada penyimpanan atau akun palsu sebagai pengganti layanan asli.
+Open [http://localhost:3007/en](http://localhost:3007/en). Keep the browser origin, `APP_URL`, and Supabase callback allowlist aligned.
 
-Konfirmasi email harus dibuka pada browser yang dipakai mendaftar karena kode PKCE disimpan dalam cookie HttpOnly. Jika konfirmasi gagal atau kedaluwarsa, coba masuk bila email sudah terverifikasi atau lakukan registrasi kembali. Layanan email bawaan Supabase memiliki batas pengujian; gunakan SMTP sendiri untuk pengguna di luar tim proyek. [Konfigurasi SMTP](https://supabase.com/docs/guides/auth/auth-smtp).
-
-## Alur untuk dipelajari
-
-Di beranda maupun dashboard, isi kolom alias opsional untuk memilih alamat seperti `/s/belajar-next`. Alias memakai 3–32 huruf ASCII, angka, `-`, atau `_`; spasi di awal/akhir dihapus, dan huruf besar/kecil dibedakan. Kosongkan kolom untuk kode otomatis delapan karakter. Alias bersifat unik di seluruh aplikasi, termasuk link anonim dan link akun lain. Konflik mengembalikan HTTP 409 tanpa menimpa link lama atau mengganti alias dengan kode acak. Form mempertahankan input saat gagal dan mengosongkan alias setelah berhasil.
-
-`POST /api/links` dan `POST /api/dashboard/links` menerima JSON `{ "url": "https://example.com", "alias": "belajar-next" }`; `alias` boleh dihilangkan atau berupa string kosong untuk mode otomatis. Alias yang tidak valid menghasilkan HTTP 400, dengan `field: "alias"` agar form menandai kolom yang benar. Alias custom disimpan lewat satu INSERT; primary key database mencegah konflik ketika permintaan datang bersamaan. Collision kode otomatis tetap dicoba ulang hingga tiga kali.
+## Repository Structure
 
 ```text
-Form React
-  → POST /api/links
-  → validasi alias custom atau kode acak
-  → INSERT ke Supabase
-  → tampilkan dan salin /s/KODE
-
-GET /s/KODE
-  → SELECT tujuan di Supabase
-  → redirect HTTP 302
+src/app/[locale]/       Localized pages, account callbacks, dashboard
+src/app/api/            Shortening, account, and dashboard route handlers
+src/app/s/[code]/      Public GET and HEAD redirects
+src/components/       Public and dashboard UI
+src/i18n/             Locale configuration and translations
+src/lib/              URL policy, persistence, session, and owner logic
+src/proxy.ts          Session refresh before dashboard requests
+supabase/migrations/  Schema, ownership policies, aliases, and visit functions
+tests/                URL, links, rate limits, i18n, and account fixtures
 ```
 
-- `src/components/shortener-form.tsx`: state form, fetch, loading, error, dan clipboard.
-- `src/i18n/messages/id.json` dan `en.json`: kamus terjemahan dengan struktur yang sama; `src/i18n/config.ts` mengatur locale dan pilihan bahasa request.
-- `src/app/[locale]/`: layout dengan bahasa dokumen, metadata, dan halaman lokal; `src/assets/fonts.ts` memuat font.
-- `src/app/api/links/route.ts`: batas request dan respons HTTP.
-- `src/lib/url.ts`: aturan URL dan kode pendek.
-- `src/lib/links.ts`: penyimpanan dan penanganan collision kode.
-- `src/lib/supabase.ts`: konfigurasi server dan client Supabase.
-- `src/lib/auth/`: konfigurasi origin, client SSR, verifikasi user, cookie, dan batas request akun.
-- `src/proxy.ts`: refresh session dan penerusan cookie sebelum dashboard dirender.
-- `src/app/api/auth/`: endpoint login, registrasi, dan logout.
-- `src/app/[locale]/auth/callback/route.ts`: pertukaran kode PKCE dari konfirmasi email.
-- `src/app/[locale]/dashboard/`: halaman yang memverifikasi session di server.
-- `src/app/api/dashboard/` dan `src/lib/owned-links.ts`: data pribadi dengan JWT pengguna dan filter owner.
-- `src/app/s/[code]/route.ts`: pencarian tujuan dan redirect.
-- `supabase/migrations/202610130001_create_links.sql`: primary key, constraint, RLS, dan hak akses.
-
-Arsitektur dan batas operasional: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Aturan visual: [DESIGN.md](DESIGN.md).
-
-## Verifikasi
+## Testing & Validation
 
 ```powershell
 npm.cmd run lint
 npm.cmd run typecheck
 npm.cmd test
 npm.cmd run build
-npm.cmd audit --omit=dev
 ```
 
-Tes memakai server HTTP lokal terisolasi untuk menguji batas REST/Auth Supabase, cookie, CSRF, pemalsuan identitas, dan akses antar-akun. Tes tidak mengakses proyek Supabase milikmu dan tidak membuktikan policy PostgreSQL yang belum dijalankan. Pengujian browser lokal memakai fixture terpisah dari kode produksi; Supabase asli, SMTP, dan migrasi harus diverifikasi setelah konfigurasi tersedia.
+The suite uses a local HTTP fixture for Supabase REST/Auth behavior, cookie handling, origin validation, and cross-account access. Verify RLS policies, migrations, and confirmation email separately in a configured Supabase project. The reviewed tree contains no GitHub Actions workflow.
 
-Untuk verifikasi integrasi asli: registrasi dan konfirmasi email, masuk, buat link di dashboard, restart aplikasi, lalu buka link yang sama. Coba dua akun: masing-masing hanya boleh melihat dan menghapus link miliknya. Link anonim lama harus tetap bisa dibuka dan tidak muncul di dashboard akun baru. Setelah menghapus link sendiri, `/s/KODE` harus mengembalikan 404. Logout harus membuat dashboard mengarahkan kembali ke login.
+## Limitations
 
-## Batas versi belajar
+- Counters include repeat opens, bots, and previews. The app stores aggregate counts without visitor-level analytics or unique-visitor estimates.
+- Anyone who knows a short code can follow it. Create account-owned links from the dashboard. Older anonymous links cannot be claimed automatically.
+- The rate limiter is process-local. Public multi-instance deployments need a trusted ingress and shared rate limiting.
+- Password recovery, link expiry, and production deployment remain outside the documented scope.
 
-Dashboard menampilkan kunjungan tiap link dan total seluruh link milik akun yang masih tersimpan, termasuk link pada halaman pagination lain. Angka diperbarui saat halaman dimuat ulang. Membuka link berulang kali, bot, dan preview link ikut dihitung; ini bukan jumlah pengunjung unik. Menghapus link mengeluarkan hitungannya dari total. Beranda anonim hanya menampilkan daftar sesi tanpa counter yang dapat menjadi kedaluwarsa.
+## Technical Documentation
 
-Request GET ke link valid menambah counter secara atomik sebelum redirect 302. HEAD, link hilang, dan tujuan yang tidak valid tidak dihitung. Jika pencatatan gagal, redirect mengembalikan 503; jika link dihapus atau tujuannya berubah di antara pembacaan dan pencatatan, respons menjadi 404. Aplikasi tidak menyimpan IP, user-agent, atau log kunjungan individual. Timeout setelah database berhasil menulis dapat menyebabkan hitungan tercatat meskipun pengunjung tidak menerima respons. Hak fungsi dibatasi secara eksplisit mengikuti [panduan fungsi database Supabase](https://supabase.com/docs/guides/database/functions).
+- [Architecture and database boundaries](https://github.com/Maull09/url-shorten/blob/main/docs/ARCHITECTURE.md)
+- [Design guidelines](https://github.com/Maull09/url-shorten/blob/main/DESIGN.md)
+- [Schema migrations](https://github.com/Maull09/url-shorten/tree/main/supabase/migrations)
+- [Behavior and auth tests](https://github.com/Maull09/url-shorten/tree/main/tests)
 
-Link tujuan dapat diakses siapa pun yang mengetahui kode pendeknya. Hindari URL rahasia atau yang mengandung token. Link yang dibuat di beranda selalu anonim, termasuk saat akun sedang login. Gunakan dashboard untuk menyimpan link ke akun. Link anonim lama tidak dapat diklaim otomatis.
+## Contributions
 
-Berpindah bahasa membuka halaman baru; input dan hasil sementara tidak dipertahankan. Link dashboard tetap tersimpan di database. Pesan error pada `/s/KODE` mengikuti bahasa browser pengunjung, dengan bahasa Indonesia sebagai default.
+Maull09 [built the initial application](https://github.com/Maull09/url-shorten/commit/0042be8), [added the owner-scoped dashboard](https://github.com/Maull09/url-shorten/commit/6339545), and implemented [custom aliases](https://github.com/Maull09/url-shorten/commit/9b23250) and [visit counts](https://github.com/Maull09/url-shorten/commit/f508e2b).
 
-Rate limit pembuatan link berlaku per IP per proses dan reset saat server restart. Sebelum membuka layanan publik, gunakan proxy dengan IP terpercaya, pembatasan bersama antar-instance, dan kebijakan penanganan link berbahaya. Deployment publik belum termasuk versi ini.
+## License
 
-Audit pada setup awal 13 Oktober 2026: dependency produksi tidak memiliki temuan; audit lengkap memiliki lima temuan high pada rantai `eslint-config-next → @next/eslint-plugin-next → fast-glob → micromatch → braces` (advisory `GHSA-vfj7-8cjw-p6xm`). Temuan ini berada pada tooling development. Belum ada perbaikan otomatis; rekomendasi npm berupa downgrade major tidak diterapkan.
+The project code and documentation are available under the [MIT License](LICENSE).
 
-Latihan berikutnya: pemulihan password dan masa berlaku link.
+The bundled [Manrope](src/assets/fonts/Manrope-OFL.txt) and [Lora](src/assets/fonts/Lora-OFL.txt) fonts have their own license notices.
+
+## Author
+
+**Mohamad Maulana Firdaus Ramadhan**
+
+[Portfolio](https://maulanafirdaus.tech) · [GitHub](https://github.com/Maull09) · [LinkedIn](https://id.linkedin.com/in/mohamad-maulana-firdaus-ramadhan)
