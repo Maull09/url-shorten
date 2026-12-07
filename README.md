@@ -210,7 +210,9 @@ Maull09 [built the initial application](https://github.com/Maull09/url-shorten/c
 
 ## License
 
-The source is publicly viewable. This repository does not declare a project-wide open-source license. The bundled [Manrope](src/assets/fonts/Manrope-OFL.txt) and [Lora](src/assets/fonts/Lora-OFL.txt) fonts have their own license notices.
+The project code and documentation are available under the [MIT License](LICENSE).
+
+The bundled [Manrope](src/assets/fonts/Manrope-OFL.txt) and [Lora](src/assets/fonts/Lora-OFL.txt) fonts have their own license notices.
 
 ## Author
 
