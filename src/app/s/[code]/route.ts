@@ -1,5 +1,6 @@
 import { getPreferredLocale, type Locale } from "@/i18n/config";
 import { getMessages } from "@/i18n/messages";
+import { cacheDestination, enqueueClick, findDestination, invalidateDestination, readCachedDestination } from "@/lib/clicks";
 import { findLink, recordLinkVisit } from "@/lib/links";
 import { getRequestOrigin } from "@/lib/request-origin";
 import { SHORT_CODE_PATTERN, validateTargetUrl } from "@/lib/url";
@@ -23,6 +24,31 @@ function errorResponse(status: 404 | 503, locale: Locale) {
   });
 }
 
+async function resolveRedirect(request: Request, code: string) {
+  const origin = getRequestOrigin(request);
+  if (request.method === "GET" && process.env.CLICK_QUEUE_ENABLED === "true") {
+    const cached = await readCachedDestination(code);
+    if (cached) {
+      const target = validateTargetUrl(cached.target_url, origin);
+      if (await enqueueClick(code, cached.generation)) return target;
+      await invalidateDestination(code);
+    }
+
+    const destination = await findDestination(code);
+    if (!destination) return null;
+    const target = validateTargetUrl(destination.target_url, origin);
+    if (!await enqueueClick(code, destination.generation)) return null;
+    await cacheDestination(code, destination);
+    return target;
+  }
+
+  const destination = await findLink(code);
+  if (!destination) return null;
+  const target = validateTargetUrl(destination, origin);
+  if (request.method === "GET" && !await recordLinkVisit(code, destination)) return null;
+  return target;
+}
+
 export async function GET(request: Request, context: { params: Promise<{ code: string }> }) {
   const locale = getPreferredLocale(request.headers.get("accept-language"));
   const { code } = await context.params;
@@ -30,16 +56,8 @@ export async function GET(request: Request, context: { params: Promise<{ code: s
   if (!SHORT_CODE_PATTERN.test(code)) return errorResponse(404, locale);
 
   try {
-    const destination = await findLink(code);
-
-    if (!destination) return errorResponse(404, locale);
-
-    // Revalidate stored data so an invalid database row cannot become a redirect.
-    const targetUrl = validateTargetUrl(destination, getRequestOrigin(request));
-
-    if (request.method === "GET" && !await recordLinkVisit(code, destination)) {
-      return errorResponse(404, locale);
-    }
+    const targetUrl = await resolveRedirect(request, code);
+    if (!targetUrl) return errorResponse(404, locale);
 
     return new Response(null, {
       status: 302,

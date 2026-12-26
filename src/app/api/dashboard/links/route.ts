@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     auth = await requireRouteUser(request);
     if (!auth.user) throw new AuthRequiredError();
     mutationGuard(request);
-    const limited = limitMutation(request, "owned-create", locale);
+    const limited = await limitMutation(request, "owned-create", locale);
     if (limited) return auth.finish(limited);
     const body = await readPrivateJson(request);
     if (!body || typeof body !== "object" || !("url" in body)) throw new InputError("required");

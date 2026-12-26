@@ -1,0 +1,9 @@
+name = "pendek-static-assets"
+main = "cdn-worker.mjs"
+compatibility_date = "2026-12-25"
+workers_dev = false
+
+routes = [{ pattern = "assets.example.com", custom_domain = true }]
+
+[vars]
+ASSET_ORIGIN = "https://links.example.com"

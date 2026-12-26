@@ -12,7 +12,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ c
     auth = await requireRouteUser(request);
     if (!auth.user) throw new AuthRequiredError();
     mutationGuard(request);
-    const limited = limitMutation(request, "owned-delete", locale);
+    const limited = await limitMutation(request, "owned-delete", locale);
     if (limited) return auth.finish(limited);
     const { code } = await params;
     if (!SHORT_CODE_PATTERN.test(code)) throw new InputError("linkMissing");

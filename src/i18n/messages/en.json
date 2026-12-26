@@ -33,6 +33,8 @@
   "errors": {
     "aliasInvalid": "Use 3–32 letters, digits, hyphens (-) or underscores (_) for the alias.",
     "aliasTaken": "This alias is already taken. Choose another alias or leave it empty for an automatic code.",
+    "invalidIdempotencyKey": "Idempotency-Key must be a UUID v4.",
+    "idempotencyConflict": "This request key was already used for a different link.",
     "required": "Enter the URL you want to shorten.",
     "tooLong": "URLs must be at most 2,048 characters long.",
     "protocol": "Use a complete URL starting with https:// or http://.",

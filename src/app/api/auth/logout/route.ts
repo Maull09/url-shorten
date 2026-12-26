@@ -7,7 +7,7 @@ export async function POST(request: Request) {
   let auth: ReturnType<typeof createRouteAuth> | undefined;
   try {
     mutationGuard(request);
-    const limited = limitMutation(request, "logout", locale);
+    const limited = await limitMutation(request, "logout", locale);
     if (limited) return limited;
     auth = createRouteAuth(request);
     const { error } = await auth.client.auth.signOut({ scope: "local" });

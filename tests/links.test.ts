@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { after, before, beforeEach, test } from "node:test";
 import { POST } from "../src/app/api/links/route";
@@ -7,13 +8,15 @@ import { createLink, findLink } from "../src/lib/links";
 import { ServiceError } from "../src/lib/errors";
 import { SHORT_CODE_PATTERN } from "../src/lib/url";
 
-type Row = { code: string; target_url: string; created_at: string; visit_count?: number };
+type Row = { code: string; target_url: string; created_at: string; visit_count?: number; generation?: string };
+const claims = new Map<string, { digest: string; row: Row }>();
 const rows = new Map<string, Row>();
 let collisionCount = 0;
 let failDatabase = false;
 let inserts = 0;
 let lookups = 0;
 let visitCalls = 0;
+let queuedClicks = 0;
 let failVisitRecording = false;
 let removeBeforeRecording = false;
 let requestId = 0;
@@ -38,6 +41,34 @@ const database = createServer(async (request, response) => {
   }
 
   if (request.method === "POST") {
+    if (url.pathname === "/rest/v1/rpc/create_link_once") {
+      const body = await parseBody(request) as unknown as {
+        request_key: string; request_digest: string; candidate_code: string; destination: string;
+      };
+      const prior = claims.get(body.request_key);
+      if (prior && prior.digest !== body.request_digest) {
+        response.writeHead(409).end(JSON.stringify({ code: "PT409" }));
+        return;
+      }
+      if (prior) {
+        response.end(JSON.stringify(prior.row));
+        return;
+      }
+      inserts++;
+      const row = { code: body.candidate_code, target_url: body.destination, created_at: "2026-12-26T00:00:00Z" };
+      claims.set(body.request_key, { digest: body.request_digest, row });
+      rows.set(row.code, row);
+      response.end(JSON.stringify(row));
+      return;
+    }
+    if (url.pathname === "/rest/v1/rpc/enqueue_link_click") {
+      const body = await parseBody(request) as unknown as { link_code: string; link_generation: string };
+      if (removeBeforeRecording) rows.delete(body.link_code);
+      const accepted = rows.get(body.link_code)?.generation === body.link_generation;
+      if (accepted) queuedClicks++;
+      response.end(JSON.stringify(accepted));
+      return;
+    }
     if (url.pathname === "/rest/v1/rpc/record_link_visit") {
       visitCalls++;
       const body = await parseBody(request);
@@ -65,7 +96,7 @@ const database = createServer(async (request, response) => {
   lookups++;
   const code = url.searchParams.get("code")?.replace(/^eq\./, "");
   const row = rows.get(code ?? "");
-  response.end(JSON.stringify(row ? [{ target_url: row.target_url }] : []));
+  response.end(JSON.stringify(row ? [{ target_url: row.target_url, generation: row.generation }] : []));
 });
 
 before(async () => {
@@ -78,11 +109,13 @@ before(async () => {
 
 beforeEach(() => {
   rows.clear();
+  claims.clear();
   collisionCount = 0;
   failDatabase = false;
   inserts = 0;
   lookups = 0;
   visitCalls = 0;
+  queuedClicks = 0;
   failVisitRecording = false;
   removeBeforeRecording = false;
 });
@@ -350,5 +383,45 @@ test("missing configuration returns service unavailable", async () => {
     assert.equal((await openLink("Ab3k9X2m")).status, 503);
   } finally {
     process.env.SUPABASE_SECRET_KEY = secret;
+  }
+});
+
+test("replays an anonymous creation by key and rejects a different payload", async () => {
+  const headers = { "Idempotency-Key": randomUUID() };
+  const body = '{"url":"https://example.com/one"}';
+  const first = await POST(createRequest(body, headers));
+  const replay = await POST(createRequest(body, headers));
+  const conflict = await POST(createRequest('{"url":"https://example.com/two"}', headers));
+  assert.equal(first.status, 201);
+  assert.equal(replay.status, 201);
+  assert.deepEqual(await replay.json(), await first.json());
+  assert.equal(conflict.status, 409);
+  assert.equal(inserts, 1);
+  const invalid = await POST(createRequest(body, { "Idempotency-Key": "invalid" }));
+  assert.equal(invalid.status, 400);
+  assert.equal(inserts, 1);
+});
+
+test("queued redirects only count accepted GETs and keep redirects out of HTTP caches", async () => {
+  const previous = process.env.CLICK_QUEUE_ENABLED;
+  process.env.CLICK_QUEUE_ENABLED = "true";
+  try {
+    const code = "queued-1";
+    rows.set(code, {
+      code, target_url: "https://example.com/queued", created_at: "2026-12-26T00:00:00Z", generation: randomUUID(),
+    });
+    const response = await openLink(code);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const head = await HEAD(new Request(`http://localhost:3000/s/${code}`, { method: "HEAD" }), { params: Promise.resolve({ code }) });
+    assert.equal(head.status, 302);
+    assert.equal(queuedClicks, 1);
+    assert.equal(visitCalls, 0);
+    removeBeforeRecording = true;
+    assert.equal((await openLink(code)).status, 404);
+    assert.equal(queuedClicks, 1);
+  } finally {
+    if (previous === undefined) delete process.env.CLICK_QUEUE_ENABLED;
+    else process.env.CLICK_QUEUE_ENABLED = previous;
   }
 });

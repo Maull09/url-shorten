@@ -113,7 +113,7 @@ sequenceDiagram
 | --- | --- |
 | Enforce aliases with a database primary key | Concurrent requests cannot claim the same code. Generated-code collisions retry up to three times, while custom conflicts return HTTP 409. |
 | Separate public and account database access | Anonymous creation and public lookup use a server credential. Dashboard routes use a verified user JWT and owner-scoped RLS. |
-| Increment before returning the 302 | Visit counts update atomically. A database error during counting can return HTTP 503. Explicit HEAD requests leave the counter unchanged. |
+| Record or enqueue before returning the 302 | Standalone mode updates visit counts atomically. Compose queues clicks durably and updates counts when the worker finishes. Explicit HEAD requests leave the counter unchanged. |
 | Keep redirects independent of locale | Users can switch the UI language without changing shared links. |
 | Bundle Manrope and Lora locally | The build and the browser can load those fonts without contacting a font service. |
 
@@ -147,6 +147,7 @@ In Supabase SQL Editor, apply the missing migrations in order.
 2. [Add ownership and access policies](https://github.com/Maull09/url-shorten/blob/main/supabase/migrations/202610130002_add_link_ownership.sql)
 3. [Add custom aliases](https://github.com/Maull09/url-shorten/blob/main/supabase/migrations/202610130003_add_custom_aliases.sql)
 4. [Add visit counts](https://github.com/Maull09/url-shorten/blob/main/supabase/migrations/202610130004_add_visit_counts.sql)
+5. [Add idempotent link creation and click outbox](supabase/migrations/202612260001_distributed_links.sql)
 
 Fill in `.env.local` with the project settings. The values below are placeholders.
 
@@ -164,6 +165,8 @@ npm.cmd run dev -- --port 3007
 ```
 
 Open [http://localhost:3007/en](http://localhost:3007/en). Keep the browser origin, `APP_URL`, and Supabase callback allowlist aligned.
+
+For the distributed setup, fill `CLICK_SHARD_PASSWORD` with a random alphanumeric password and run `docker compose --env-file .env.local up --build`. This runs two app instances, an NGINX load balancer and static cache, Redis, a click worker, and two PostgreSQL shards. The [distributed setup](docs/ARCHITECTURE.md#distributed-setup) shows how to inspect traffic, replay requests, and serve static assets through Cloudflare.
 
 ## Repository Structure
 
@@ -192,9 +195,9 @@ The suite uses a local HTTP fixture for Supabase REST/Auth behavior, cookie hand
 
 ## Limitations
 
-- Counters include repeat opens, bots, and previews. The app stores aggregate counts without visitor-level analytics or unique-visitor estimates.
+- Counters include repeat opens, bots, and previews. The distributed setup stores click event IDs, codes, and timestamps without visitor identifiers.
 - Anyone who knows a short code can follow it. Create account-owned links from the dashboard. Older anonymous links cannot be claimed automatically.
-- The rate limiter is process-local. Public multi-instance deployments need a trusted ingress and shared rate limiting.
+- Standalone mode uses a process-local limiter. Compose shares rate limits through Redis and publishes only the loopback ingress port.
 - Password recovery, link expiry, and production deployment remain outside the documented scope.
 
 ## Technical Documentation

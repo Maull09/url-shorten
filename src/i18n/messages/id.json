@@ -33,6 +33,8 @@
   "errors": {
     "aliasInvalid": "Gunakan 3–32 huruf, angka, tanda hubung (-), atau garis bawah (_) untuk alias.",
     "aliasTaken": "Alias ini sudah dipakai. Pilih alias lain atau kosongkan untuk kode otomatis.",
+    "invalidIdempotencyKey": "Idempotency-Key harus berupa UUID v4.",
+    "idempotencyConflict": "Kunci permintaan ini sudah dipakai untuk tautan yang berbeda.",
     "required": "Masukkan URL yang ingin dipendekkan.",
     "tooLong": "URL maksimal 2.048 karakter.",
     "protocol": "Gunakan URL lengkap yang diawali https:// atau http://.",

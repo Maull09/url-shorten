@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { InputError, ServiceError } from "./errors";
 import type { CreatedLink } from "./links";
+import { invalidateDestination } from "./clicks";
 
 export const PAGE_SIZE = 20;
 
@@ -42,5 +43,7 @@ export async function deleteOwnedLink(client: SupabaseClient, ownerId: string, c
     .eq("code", code).eq("owner_id", ownerId).select("code")
     .abortSignal(AbortSignal.timeout(10_000));
   if (error || !data) throw new ServiceError("Could not delete owned link.");
-  return data.length > 0;
+  if (data.length === 0) return false;
+  await invalidateDestination(code);
+  return true;
 }
