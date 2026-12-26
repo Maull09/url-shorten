@@ -14,6 +14,8 @@ Next.js App Router + TypeScript, Tailwind CSS, Supabase Postgres and Supabase Au
 
 ## Distributed setup
 
+Compose mounts the shard password from `CLICK_SHARD_PASSWORD` as a secret file for both PostgreSQL shards and the click worker. The worker's shard URLs omit credentials.
+
 1. Apply all five migrations in `supabase/migrations/` to a Supabase project. Copy `.env.example` to `.env.local`, fill the Supabase settings, and choose a random alphanumeric `CLICK_SHARD_PASSWORD`. Keep `APP_URL=http://localhost:3007` for the default Compose port. For a Supabase service on the host, use a URL reachable from the containers. Docker Desktop exposes the host as `host.docker.internal`; the existing auth configuration requires HTTPS for non-loopback Supabase URLs.
 2. Run `docker compose --env-file .env.local up --build` and open `http://localhost:3007/id`. NGINX distributes requests across `app-a` and `app-b`. Only NGINX has a host port. Issue several requests and inspect `X-App-Upstream` to see the two backends. Those addresses are exposed for the local demo.
 3. Fetch the same `/_next/static/…` asset twice and inspect `X-Asset-Cache` for MISS and HIT. Redirect and dashboard responses bypass this cache.

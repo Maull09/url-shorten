@@ -1,20 +1,30 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
 
-const { SUPABASE_URL, SUPABASE_SECRET_KEY, CLICK_SHARD_0_URL, CLICK_SHARD_1_URL } = process.env;
+const { SUPABASE_URL, SUPABASE_SECRET_KEY, CLICK_SHARD_0_URL, CLICK_SHARD_1_URL, CLICK_SHARD_CREDENTIAL_FILE } = process.env;
 if (![SUPABASE_URL, SUPABASE_SECRET_KEY, CLICK_SHARD_0_URL, CLICK_SHARD_1_URL].every(Boolean)
     || CLICK_SHARD_0_URL === CLICK_SHARD_1_URL) {
   throw new Error("Configure Supabase and two distinct PostgreSQL shard URLs.");
 }
 
+const credential = CLICK_SHARD_CREDENTIAL_FILE
+  ? (await readFile(CLICK_SHARD_CREDENTIAL_FILE, "utf8")).replace(/\n+$/, "")
+  : undefined;
+if (credential === "") throw new Error("The click shard credential file is empty.");
+
 const supabase = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
 });
-const shards = [CLICK_SHARD_0_URL, CLICK_SHARD_1_URL].map((connectionString) => new pg.Pool({
-  connectionString, max: 1, connectionTimeoutMillis: 3000, query_timeout: 5000,
-}));
+const shards = [CLICK_SHARD_0_URL, CLICK_SHARD_1_URL].map((connectionString) => {
+  const url = new URL(connectionString);
+  if (credential !== undefined) url.password = encodeURIComponent(credential);
+  return new pg.Pool({
+    connectionString: url.href, max: 1, connectionTimeoutMillis: 3000, query_timeout: 5000,
+  });
+});
 for (const shard of shards) shard.on("error", () => console.error("Click shard connection lost"));
 
 let stopping = false;

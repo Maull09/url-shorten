@@ -17,7 +17,9 @@ x-shard: &shard
   environment:
     POSTGRES_USER: clicks
     POSTGRES_DB: clicks
-    POSTGRES_PASSWORD: ${CLICK_SHARD_PASSWORD:?Set CLICK_SHARD_PASSWORD}
+    POSTGRES_PASSWORD_FILE: /run/secrets/click_shard_credential
+  secrets:
+    - click_shard_credential
   healthcheck:
     test: ["CMD", "pg_isready", "-U", "clicks", "-d", "clicks", "-h", "127.0.0.1"]
     interval: 2s
@@ -65,13 +67,20 @@ services:
     environment:
       SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL}
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:?Set SUPABASE_SECRET_KEY}
-      CLICK_SHARD_0_URL: postgres://clicks:${CLICK_SHARD_PASSWORD}@shard-a:5432/clicks
-      CLICK_SHARD_1_URL: postgres://clicks:${CLICK_SHARD_PASSWORD}@shard-b:5432/clicks
+      CLICK_SHARD_0_URL: postgres://clicks@shard-a:5432/clicks
+      CLICK_SHARD_1_URL: postgres://clicks@shard-b:5432/clicks
+      CLICK_SHARD_CREDENTIAL_FILE: /run/secrets/click_shard_credential
+    secrets:
+      - click_shard_credential
     depends_on:
       shard-a:
         condition: service_healthy
       shard-b:
         condition: service_healthy
+
+secrets:
+  click_shard_credential:
+    environment: CLICK_SHARD_PASSWORD
 
 volumes:
   click-shard-a:
