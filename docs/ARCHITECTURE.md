@@ -7,10 +7,42 @@ Next.js App Router + TypeScript, Tailwind CSS, Supabase Postgres and Supabase Au
 ## Request flow
 
 1. `src/components/shortener-form.tsx` sends a JSON request to `POST /api/links`.
-2. The route checks origin, content type, payload size, URL validity, and a local rate limit. The browser origin is compared with the public Host header and the protocol supplied by a trusted reverse proxy, rather than Next's internal listening address.
+2. The route checks origin, content type, payload size, URL validity, and the per-IP rate limit. In Compose, NGINX overwrites the forwarded client IP and Redis shares the 10-request, 60-second window across both app instances. Standalone mode uses the in-process limiter when Redis is unconfigured.
 3. `src/lib/url.ts` validates the optional alias: trim surrounding whitespace, accept 3–32 ASCII letters/digits/hyphens/underscores, preserve case, and treat an absent/blank string as automatic mode. `src/lib/links.ts` inserts the chosen alias or an eight-character random code through the server-only Supabase client. The case-sensitive primary key atomically prevents duplicates across all owners, anonymous links, and generated codes. Only automatic collisions retry (up to three attempts); custom conflicts return HTTP 409 with a localized alias-field error, without overwriting, revealing the destination, or substituting a random code.
 4. The browser builds the short URL from its current origin and the returned code. The API does not trust a caller-provided domain to construct links.
-5. `GET /s/[code]` looks up and revalidates the destination, atomically records a visit through `record_link_visit`, then returns an uncached `302` redirect. Missing codes or links deleted/changed before recording return `404`; database failures return `503`. The explicit HEAD handler shares validation and redirect headers, without a response body or counter mutation.
+5. `GET /s/[code]` looks up and revalidates the destination, records or queues a visit, then returns an uncached `302` redirect. Missing codes return `404` and database failures return `503`. The explicit HEAD handler looks up the destination without writing a click or returning a body.
+
+## Distributed setup
+
+Compose mounts the shard password from `CLICK_SHARD_PASSWORD` as a secret file for both PostgreSQL shards and the click worker. The worker's shard URLs omit credentials.
+
+1. Apply all five migrations in `supabase/migrations/` to a Supabase project. Copy `.env.example` to `.env.local`, fill the Supabase settings, and choose a random alphanumeric `CLICK_SHARD_PASSWORD`. Keep `APP_URL=http://localhost:3007` for the default Compose port. For a Supabase service on the host, use a URL reachable from the containers. Docker Desktop exposes the host as `host.docker.internal`; the existing auth configuration requires HTTPS for non-loopback Supabase URLs.
+2. Run `docker compose --env-file .env.local up --build` and open `http://localhost:3007/id`. NGINX distributes requests across `app-a` and `app-b`. Only NGINX has a host port. Issue several requests and inspect `X-App-Upstream` to see the two backends. Those addresses are exposed for the local demo.
+3. Fetch the same `/_next/static/…` asset twice and inspect `X-Asset-Cache` for MISS and HIT. Redirect and dashboard responses bypass this cache.
+4. Open a short link with GET. The worker polls the primary DB and stores each event in `shard-a` or `shard-b`. Inspect them with `docker compose --env-file .env.local exec shard-a psql -U clicks -d clicks -c "select * from click_events"` and repeat for `shard-b`. The dashboard counter updates after the worker acknowledges the event.
+
+The public form sends a UUID v4 as `Idempotency-Key` and reuses it when retrying the same form submission. API clients can supply the header directly. The primary DB serializes a key with a transaction lock and commits the original result with the new link. Same key and normalized payload return the original result. Changed payload returns `409`. The key, request digest, code, and creation time are retained as a replay record, including after deletion. A replay after deletion reports the original creation without recreating the link.
+
+```powershell
+$key = [guid]::NewGuid().ToString()
+$create = @{
+  Uri = 'http://localhost:3007/api/links'
+  Method = 'Post'
+  ContentType = 'application/json'
+  Headers = @{ 'Idempotency-Key' = $key }
+  Body = '{"url":"https://example.com/"}'
+}
+(Invoke-RestMethod @create).code
+(Invoke-RestMethod @create).code
+```
+
+With `CLICK_QUEUE_ENABLED=true`, GET looks up the destination in Redis for up to 60 seconds and queries Supabase on a miss. The enqueue function verifies the link generation on the primary DB. Deletion invalidates the cache and a new link gets a new generation even if it reuses an alias. A worker claims each event with `FOR UPDATE SKIP LOCKED` and a retry lease. It picks a shard from the hash of the short code and inserts with `ON CONFLICT (event_id) DO NOTHING`. On acknowledgement, the primary DB removes the outbox row and increments the aggregate in one transaction. A late acknowledgement cannot complete a newer claim. If the original link was deleted, the event stays in its shard and the new link's counter stays unchanged.
+
+Standalone mode continues to use the synchronous atomic counter with `CLICK_QUEUE_ENABLED=false`. In Compose, both shards have persistent volumes. The shard count and ordering are fixed because changing either requires moving existing click history. Per-event shard rows contain the event ID, short code, and timestamp.
+
+### CDN for public assets
+
+The local NGINX cache is available through Compose. To serve those assets through Cloudflare, copy `deploy/wrangler.example.toml` to a deployment config, set its custom asset domain and HTTPS `ASSET_ORIGIN`, and deploy that Worker with Wrangler. Use the asset domain as `ASSET_PREFIX` when building Next. The Worker serves only `/_next/static/` and caches immutable upstream responses. The app origin still serves redirects and private pages. See the [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) and [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/).
 
 ## Database boundary
 
@@ -41,7 +73,7 @@ Public and authenticated workspaces share a simple one-column layout: compact he
 
 ## Operational limits
 
-This is a local learning MVP. Creation is limited per IP per server process. The proxy must supply a trusted client IP; untrusted forwarded headers can be spoofed. The limiter resets on restart and is not shared across instances. A public deployment needs trusted proxy configuration, a shared rate limiter, and a policy for abusive destinations. Visits count recorded GET redirect attempts, including repeat opens and bots/previews, rather than unique people. A database commit followed by a network timeout can leave a counted visit without a delivered redirect. The app stores only aggregate counters, not IPs, user agents, or individual visit events. Historical visits before the counter migration are unavailable.
+The Compose setup is a local deployment. For public ingress, ensure the app instances are reachable only through trusted ingress and configure that ingress to derive client IPs from trusted upstreams. When configured Redis is unavailable, rate-limited mutations return `503`. Visits count recorded GET redirect attempts, including repeat opens and bots/previews. A database commit followed by a network timeout can leave a recorded visit without a delivered redirect. Neither mode stores visitor IPs or user agents in click records. Historical visits before the counter migration are unavailable.
 
 Supabase setup is documented in `README.md`. Production builds do not require Supabase credentials; actual create/redirect requests do.
 

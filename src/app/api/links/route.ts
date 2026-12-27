@@ -2,7 +2,7 @@ import { getPreferredLocale, type Locale } from "@/i18n/config";
 import { getMessages } from "@/i18n/messages";
 import { InputError } from "@/lib/errors";
 import { createLink } from "@/lib/links";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { readJson } from "@/lib/request-json";
 import { getRequestOrigin } from "@/lib/request-origin";
 import { validateCustomAlias, validateTargetUrl } from "@/lib/url";
@@ -39,8 +39,12 @@ export async function POST(request: Request) {
 
     const targetUrl = validateTargetUrl(body.url, origin);
     const alias = validateCustomAlias("alias" in body ? body.alias : undefined);
+    const key = request.headers.get("idempotency-key")?.toLowerCase();
+    if (key !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key)) {
+      throw new InputError("invalidIdempotencyKey");
+    }
     const clientIp = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
-    const retryAfter = checkRateLimit(clientIp);
+    const retryAfter = await checkSharedRateLimit(`create:${clientIp}`);
 
     if (retryAfter) {
       return json(
@@ -51,11 +55,12 @@ export async function POST(request: Request) {
       );
     }
 
-    return json(await createLink(targetUrl, alias), 201, locale);
+    return json(await createLink(targetUrl, alias, key), 201, locale);
   } catch (error) {
     if (error instanceof InputError) {
       const field = error.code === "aliasInvalid" || error.code === "aliasTaken" ? "alias" : undefined;
-      return json({ error: messages.errors[error.code], ...(field ? { field } : {}) }, error.code === "aliasTaken" ? 409 : 400, locale);
+      const status = error.code === "aliasTaken" || error.code === "idempotencyConflict" ? 409 : 400;
+      return json({ error: messages.errors[error.code], ...(field ? { field } : {}) }, status, locale);
     }
 
     return json({ error: messages.errors.unavailable }, 503, locale);

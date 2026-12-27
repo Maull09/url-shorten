@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  assetPrefix: process.env.ASSET_PREFIX || undefined,
   experimental: { globalNotFound: true },
   turbopack: { root: process.cwd() },
   async redirects() {

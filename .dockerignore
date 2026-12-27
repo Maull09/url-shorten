@@ -1,0 +1,7 @@
+.git
+.next
+.npm-cache
+.env*
+node_modules
+coverage
+.local

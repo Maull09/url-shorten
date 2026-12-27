@@ -1,0 +1,87 @@
+x-app: &app
+  image: pendek-local
+  pull_policy: never
+  environment:
+    SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL}
+    SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:?Set SUPABASE_SECRET_KEY}
+    SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?Set SUPABASE_PUBLISHABLE_KEY}
+    APP_URL: ${APP_URL:-http://localhost:3007}
+    REDIS_URL: redis://redis:6379
+    CLICK_QUEUE_ENABLED: "true"
+  depends_on:
+    redis:
+      condition: service_healthy
+
+x-shard: &shard
+  image: postgres:16-alpine
+  environment:
+    POSTGRES_USER: clicks
+    POSTGRES_DB: clicks
+    POSTGRES_PASSWORD_FILE: /run/secrets/click_shard_credential
+  secrets:
+    - click_shard_credential
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "clicks", "-d", "clicks", "-h", "127.0.0.1"]
+    interval: 2s
+    timeout: 3s
+    retries: 20
+
+services:
+  app-a:
+    <<: *app
+    build:
+      context: .
+      args:
+        ASSET_PREFIX: ${ASSET_PREFIX:-}
+  app-b: *app
+  edge:
+    image: nginx:1.28-alpine
+    ports:
+      - "127.0.0.1:3007:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - app-a
+      - app-b
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  shard-a:
+    <<: *shard
+    volumes:
+      - click-shard-a:/var/lib/postgresql/data
+      - ./deploy/click-shard.sql:/docker-entrypoint-initdb.d/001-clicks.sql:ro
+  shard-b:
+    <<: *shard
+    volumes:
+      - click-shard-b:/var/lib/postgresql/data
+      - ./deploy/click-shard.sql:/docker-entrypoint-initdb.d/001-clicks.sql:ro
+  worker:
+    <<: *app
+    command: ["node", "scripts/click-worker.mjs"]
+    restart: on-failure
+    environment:
+      SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:?Set SUPABASE_SECRET_KEY}
+      CLICK_SHARD_0_URL: postgres://clicks@shard-a:5432/clicks
+      CLICK_SHARD_1_URL: postgres://clicks@shard-b:5432/clicks
+      CLICK_SHARD_CREDENTIAL_FILE: /run/secrets/click_shard_credential
+    secrets:
+      - click_shard_credential
+    depends_on:
+      shard-a:
+        condition: service_healthy
+      shard-b:
+        condition: service_healthy
+
+secrets:
+  click_shard_credential:
+    environment: CLICK_SHARD_PASSWORD
+
+volumes:
+  click-shard-a:
+  click-shard-b:

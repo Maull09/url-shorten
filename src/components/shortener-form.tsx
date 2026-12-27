@@ -18,6 +18,7 @@ export function ShortenerForm({ locale, messages, endpoint = "/api/links", onCre
   const [saved, setSaved] = useState(false);
   const [links, setLinks] = useState<ShortLink[]>([]);
   const submitting = useRef(false);
+  const pendingCreation = useRef<{ body: string; key: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const aliasRef = useRef<HTMLInputElement>(null);
 
@@ -59,10 +60,18 @@ export function ShortenerForm({ locale, messages, endpoint = "/api/links", onCre
     setPending(true);
 
     try {
+      const body = JSON.stringify({ url: targetUrl, alias: customAlias });
+      const headers = new Headers({ "Content-Type": "application/json", "Accept-Language": locale });
+      if (endpoint === "/api/links" && typeof crypto.randomUUID === "function") {
+        if (pendingCreation.current?.body !== body) {
+          pendingCreation.current = { body, key: crypto.randomUUID() };
+        }
+        headers.set("Idempotency-Key", pendingCreation.current.key);
+      }
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Accept-Language": locale },
-        body: JSON.stringify({ url: targetUrl, alias: customAlias }),
+        headers,
+        body,
       });
       const data: CreatedLink & { error?: string; field?: string } = await response.json();
 
@@ -75,6 +84,7 @@ export function ShortenerForm({ locale, messages, endpoint = "/api/links", onCre
       }
 
       if (endpoint === "/api/links") {
+        pendingCreation.current = null;
         const link = { ...data, shortUrl: `${window.location.origin}/s/${data.code}` };
         setLinks((previous) => [link, ...previous].slice(0, 6));
       }

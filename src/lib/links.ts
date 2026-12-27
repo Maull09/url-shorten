@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { InputError, ServiceError } from "./errors";
@@ -11,17 +12,21 @@ export type CreatedLink = {
   createdAt: string;
 };
 
-export async function createLink(targetUrl: string, alias?: string): Promise<CreatedLink> {
-  return insertLink(getSupabase(), targetUrl, null, alias);
+export async function createLink(targetUrl: string, alias?: string, key?: string): Promise<CreatedLink> {
+  return insertLink(getSupabase(), targetUrl, null, alias, key);
 }
 
-export async function insertLink(supabase: SupabaseClient, targetUrl: string, ownerId: string | null, alias?: string): Promise<CreatedLink> {
+export async function insertLink(supabase: SupabaseClient, targetUrl: string, ownerId: string | null, alias?: string, key?: string): Promise<CreatedLink> {
+  const requestDigest = key && createHash("sha256").update(JSON.stringify([targetUrl, alias])).digest("hex");
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { data, error } = await supabase
-      .from("links")
-      .insert({ code: alias ?? generateShortCode(), target_url: targetUrl, owner_id: ownerId })
-      .select("code, target_url, created_at")
+    const code = alias ?? generateShortCode();
+    const insert = key ? supabase.rpc("create_link_once", {
+      request_key: key, request_digest: requestDigest, candidate_code: code, destination: targetUrl,
+    }) : supabase.from("links")
+      .insert({ code, target_url: targetUrl, owner_id: ownerId })
+      .select("code, target_url, created_at");
+    const { data, error } = await insert
       .abortSignal(AbortSignal.timeout(10_000))
       .single();
 
@@ -30,6 +35,7 @@ export async function insertLink(supabase: SupabaseClient, targetUrl: string, ow
     }
 
     // The primary key protects against collisions, including concurrent inserts.
+    if (error?.code === "PT409") throw new InputError("idempotencyConflict");
     if (error?.code === "23505") {
       if (alias !== undefined) throw new InputError("aliasTaken");
       continue;

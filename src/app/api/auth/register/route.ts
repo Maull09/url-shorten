@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   let auth: ReturnType<typeof createRouteAuth> | undefined;
   try {
     mutationGuard(request);
-    const limited = limitMutation(request, "register", locale);
+    const limited = await limitMutation(request, "register", locale);
     if (limited) return limited;
     const credentials = validateCredentials(await readPrivateJson(request), "register");
     auth = createRouteAuth(request);

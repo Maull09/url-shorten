@@ -6,7 +6,7 @@ import { getMessages } from "@/i18n/messages";
 import { AuthRequiredError, InputError } from "@/lib/errors";
 import { getRequestOrigin } from "@/lib/request-origin";
 import { readJson } from "@/lib/request-json";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { getAppOrigin } from "./config";
 
 export function privateJson(body: unknown, status: number, locale: Locale, headers?: Record<string, string>) {
@@ -28,9 +28,9 @@ export async function readPrivateJson(request: Request) {
   }
 }
 
-export function limitMutation(request: Request, action: string, locale: Locale) {
+export async function limitMutation(request: Request, action: string, locale: Locale) {
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
-  const retryAfter = checkRateLimit(`${action}:${ip}`);
+  const retryAfter = await checkSharedRateLimit(`${action}:${ip}`);
   if (!retryAfter) return null;
   const message = getMessages(locale).errors.rateLimit.replace("{seconds}", String(retryAfter));
   return privateJson({ error: message }, 429, locale, { "Retry-After": String(retryAfter) });
